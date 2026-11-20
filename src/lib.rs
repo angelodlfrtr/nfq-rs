@@ -637,6 +637,9 @@ impl Queue {
     /// Set copy range. Packet larger than the specified range will be truncated. If the range
     /// given is 0, only metadata will be copied.
     ///
+    /// The receive buffer is raised, if needed, so that a packet of that range fits in it. It is
+    /// never lowered: a larger size set with [`set_buffer_size`](#method.set_buffer_size) is kept.
+    ///
     /// To get the original length of truncated packet, use
     /// [`Message::get_original_len`](struct.Message.html#method.get_original_len).
     pub fn set_copy_range(&mut self, queue_num: u16, range: u16) -> Result<()> {
@@ -656,8 +659,20 @@ impl Queue {
         self.send_nlmsg(&nlmsg.finish())?;
         self.recv_error()?;
 
-        self.bufsize = *METADATA_SIZE + range as usize;
+        self.bufsize = self.bufsize.max(*METADATA_SIZE + range as usize);
         Ok(())
+    }
+
+    /// Set the size of the receive buffer, in bytes.
+    ///
+    /// A message from the kernel carries the metadata of a packet followed by the part of its
+    /// payload that the copy range lets through, and [`recv`](#method.recv) fails on a message
+    /// that does not fit in the buffer. The buffer starts at the size needed for metadata alone,
+    /// which is one page and at most 8192 bytes, and [`set_copy_range`](#method.set_copy_range)
+    /// raises it to that size plus the range it is given. Setting the size by hand is only needed
+    /// when the copy range was not configured through this `Queue`.
+    pub fn set_buffer_size(&mut self, size: usize) {
+        self.bufsize = size;
     }
 
     /// Set the maximum kernel queue length. If the application cannot [`recv`](#method.recv) fast
@@ -829,6 +844,11 @@ impl From<Queue> for OwnedFd {
     }
 }
 
+/// Wrap a netfilter netlink socket that was opened elsewhere, for example by another process.
+///
+/// The receive buffer of the queue is sized for metadata alone. If a copy range is already
+/// configured on the socket, size the buffer for it with
+/// [`set_buffer_size`](Queue::set_buffer_size).
 impl From<OwnedFd> for Queue {
     fn from(fd: OwnedFd) -> Queue {
         let metadata_size = *METADATA_SIZE;
